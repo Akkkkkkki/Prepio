@@ -43,11 +43,15 @@ two fresh research runs (OpenAI · Solutions Architect) **failed outright**. The
 returned a question with no text. The function's bulk insert hit a `NOT NULL`
 violation, and the whole run was thrown away after four stages had already been saved.
 The run that worked (Stripe · Data Product Manager) produced **8 questions, of which 7 are
-visible**. Two weeks ago runs produced 40. `main` already contains the validation that
-blocks both failures (`QUESTION_MINIMUMS` 15/15/10 and a non-empty `question` check in
-`prep-plan-validation.ts`). The production logs show neither, which strongly suggests the
-deployed `interview-research` predates the August validation work (PREPIO-79), as
-`FREEZE_RELEASE.md` warns. The frontend is unchanged. What worked before still works:
+visible**. Two weeks ago runs produced 40. `main` already *detects* both failures
+(`QUESTION_MINIMUMS` 15/15/10 and a non-empty `question` check in
+`prep-plan-validation.ts`) and runs one repair pass. The production logs show neither,
+which strongly suggests the deployed `interview-research` predates the August validation
+work (PREPIO-79), as `FREEZE_RELEASE.md` warns. Deploying `main` alone would not *enforce*
+either rule, though. When repair fails, `synthesizePrepPlan` (`index.ts:872-915`) marks
+the plan `synthesisQuality.degraded` and still returns it for persistence. A plan below the
+minimum can still complete, and a blank question that survives repair still reaches the
+unguarded insert. The frontend is unchanged. What worked before still works:
 research entry, offline handling, the resume cards and the slow-network skeletons. Every
 practice defect from last week is still there.
 **Most important user-facing risk:** a user who waits through research gets either "Research
@@ -79,11 +83,13 @@ deploying the reviewed backend (PREPIO-124), not more UI work.
   "Research needs attention".
 - **Why it matters:** Research is the product's wedge. This is the worst result for
   an anxious user: they waited, gave their CV, and got "Unknown error".
-- **Recommended fix:** (a) Deploy the reviewed freeze backend (PREPIO-124). On `main`,
-  `validatePrepPlan` already rejects an empty `question` (`prep-plan-validation.ts:133`)
-  and sends it through the repair pass. (b) Add a guard at the persistence boundary as well:
-  drop or repair items with a blank `question` before the insert, so one bad item can never
-  fail the run. (c) Record the real failure step ("Saving questions") rather than resetting
+- **Recommended fix:** (a) **Required:** add a guard at the persistence boundary that
+  drops or repairs items with a blank `question` before the insert, so one bad item can never
+  fail the run. Deploying alone is not enough: on `main`, `validatePrepPlan` flags an empty
+  `question` (`prep-plan-validation.ts:133`) and attempts one repair, but if the repair is
+  rejected the original plan, still containing the blank question, is persisted
+  (`index.ts:872-915`). (b) Deploy the reviewed freeze backend (PREPIO-124) so that
+  validation and repair run at all. (c) Record the real failure step ("Saving questions") rather than resetting
   to "Collecting sources · Current".
 - **Evidence:** `assets/2026-12-03/03-research-failed-modal.png`; edge-function logs
   2026-12-03 03:12:28–03:13:05Z (search `c08aa1d4…`).
@@ -105,29 +111,34 @@ deploying the reviewed backend (PREPIO-124), not more UI work.
 - **Why it matters:** The product principle is 30–50 tailored questions. Seven mostly
   generic questions look like a ChatGPT answer, and the timing and count copy overstate
   what the user is getting.
-- **Recommended fix:** The backend fix is the same as #1: the deployed pipeline is not
-  enforcing `QUESTION_MINIMUMS` (15/15/10) or running the repair pass. On `main` this
-  would have logged a structured validation line and "(after repair)"; the production log
-  shows neither. In the frontend, make the mobile setup summary use the real count
+- **Recommended fix:** The deployed pipeline is not running validation or the repair pass
+  at all. On `main` this run would have logged a structured validation line and "(after
+  repair)"; the production log shows neither. Deploying `main` makes a repair attempt
+  likely to raise the count. It does not guarantee 40: a plan still short after repair is
+  persisted with `synthesisQuality.degraded = true`. The plan page should therefore show
+  that degraded marker honestly (for example, "Fewer questions than usual; we couldn't find
+  enough evidence"). In the frontend, make the mobile setup summary use the real count
   (`min(10, available)`), as desktop already does.
 - **Evidence:** `05-plan-stripe-7-questions.png`, `08-iphone-setup-10-questions.png`,
   `02-interviews-desktop.png`; logs at 2026-12-03 03:15:17Z.
 
-### 3. Favorite and Needs work still fail on every write, and the button still looks set
+### 3. Favorite and Needs work still fail on every write
 - **Severity:** P1 (repeat, fourth straight live run; release scope;
   [PREPIO-170](https://linear.app/qiuyue/issue/PREPIO-170))
 - **Area:** practice
 - **User scenario:** A user marks a question Needs work so they can come back to it.
 - **What happened:** Both writes return `400` / `42P10` ("no unique or exclusion constraint
   matching the ON CONFLICT specification"). One toast appears: "Couldn't save your Needs
-  work flag · Try again in a moment". In the capture the Needs-work control still shows as
-  active after the failure. This needs a code check to confirm the optimistic state is not
-  rolled back.
-- **Why it matters:** Flags are part of the freeze release scope. A control that looks set
-  but was not saved is worse than one that clearly failed.
+  work flag · Try again in a moment". (In the capture the Needs-work control looks
+  highlighted after the failure. The code shows this is not stuck state: `handleToggleFlag`
+  in `Practice.tsx:1379-1425` updates `questionFlags` only after a successful write, and the
+  pressed state comes from `questionFlags`. The highlight is most likely focus or hover
+  styling on the button that was just clicked.)
+- **Why it matters:** Flags are part of the freeze release scope, and users cannot build a
+  review list.
 - **Recommended fix:** Apply `20260710203000_question_flags_per_type.sql` as part of the
-  PREPIO-124 reconciliation. Until then, roll back the optimistic state on failure, name
-  the flag, and drop the retry suggestion.
+  PREPIO-124 reconciliation. Until then, drop the "Try again in a moment" suggestion,
+  because retrying cannot work while the constraint is missing.
 - **Evidence:** `07-practice-desktop-flags.png`; console `Failed to set flag: {code:
   42P10 …}`.
 
@@ -237,10 +248,12 @@ the stageless questions. Tickets from 11-26 that are still open are not repeated
    repair items whose `question` is blank before the batch insert, and log how many were
    dropped. Add a unit test with a `{question: null}` item. *Acceptance:* a plan with one
    blank question completes with N−1 questions, not `23502`.
-2. **[Chore · area:infra] Before the freeze deploy, confirm the deployed `interview-research`
-   enforces `QUESTION_MINIMUMS` and the repair pass.** Attach production log evidence of a
-   `validation`/`repair_attempted` line to PREPIO-124. *Acceptance:* a fresh run logs
-   validation and saves ≥ 40 questions, or fails honestly.
+2. **[Chore · area:infra] After the freeze deploy, confirm the deployed `interview-research`
+   runs validation and the repair pass.** Attach production log evidence of a
+   `validation`/`repair_attempted` line to PREPIO-124. *Acceptance:* a fresh run logs its
+   validation outcome, and any plan below `QUESTION_MINIMUMS` is persisted with
+   `synthesisQuality.degraded = true`. Validation is detection plus repair, not a
+   persistence gate, so do not expect "≥ 40 or fail".
 3. **[Bug · area:practice] Mobile practice setup shows the real question count and time.**
    Replace the hard-coded "10 questions · 15 to 20 min" and "Jump in with 10 shuffled
    questions" with the computed count and range used on desktop. *Acceptance:* a 7-question
@@ -254,11 +267,7 @@ the stageless questions. Tickets from 11-26 that are still open are not repeated
    Replace "Error Loading Interview Research / Search processing failed" with copy that
    names the company and role and says inputs are kept. Make the primary action re-run
    with the same inputs.
-6. **[Bug · area:practice] Roll back flag UI state when the write fails.** If
-   `user_question_flags` returns an error, return Favorite/Needs work to its previous
-   state, and name the flag in the toast. *Acceptance:* after a failed write, the control
-   looks unset.
-7. **[Improvement · area:practice] Make the plan's confidence labels and stage metadata
+6. **[Improvement · area:practice] Make the plan's confidence labels and stage metadata
    agree.** A stage badge and its note must not show different confidence levels. Hide
    "Duration TBD · Interviewer TBD" when both are unknown, rather than showing template
    text.
