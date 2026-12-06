@@ -44,6 +44,40 @@ describe("authorizeSearch", () => {
     expect(filters).toEqual([["id", SEARCH_ID], ["user_id", USER_ID]]);
   });
 
+  it("accepts Supabase-style PromiseLike ownership queries", async () => {
+    const result = { data: { id: SEARCH_ID }, error: null };
+    const filters: Array<[string, string]> = [];
+    const thenable = {
+      then: vi.fn(
+        (
+          onFulfilled?: ((value: typeof result) => unknown) | null,
+          onRejected?: ((reason: unknown) => unknown) | null,
+        ) => Promise.resolve(result).then(onFulfilled, onRejected),
+      ),
+    };
+    const maybeSingle = vi.fn(() => thenable);
+    const secondEq = vi.fn((column: string, value: string) => {
+      filters.push([column, value]);
+      return { maybeSingle };
+    });
+    const firstEq = vi.fn((column: string, value: string) => {
+      filters.push([column, value]);
+      return { eq: secondEq };
+    });
+    const client = {
+      from: vi.fn(() => ({
+        select: vi.fn(() => ({ eq: firstEq })),
+      })),
+    } as unknown as SearchOwnershipClient;
+
+    await expect(authorizeSearch(client, userContext, USER_ID, SEARCH_ID))
+      .resolves.toEqual({ ok: true });
+
+    expect(filters).toEqual([["id", SEARCH_ID], ["user_id", USER_ID]]);
+    expect(maybeSingle).toHaveBeenCalledOnce();
+    expect(thenable.then).toHaveBeenCalledOnce();
+  });
+
   it("returns the same not-found response for a missing or foreign search", async () => {
     const { client } = buildClient({ data: null, error: null });
 
