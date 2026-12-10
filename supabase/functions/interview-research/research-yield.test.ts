@@ -64,4 +64,20 @@ describe("buildResearchYieldEvent", () => {
       recall_miss_count: 1,
     });
   });
+
+  it("keeps incomplete top-5 outcome counts out of rate telemetry", () => {
+    expect(buildResearchYieldEvent({
+      ...baseInput,
+      outcome: {
+        top5QuestionCount: 0,
+        top5HitCount: 2,
+        recallMissCount: 3,
+      },
+    })).toMatchObject({
+      top_5_question_count: null,
+      top_5_hit_count: null,
+      top_5_hit_rate: null,
+      recall_miss_count: 3,
+    });
+  });
 });
