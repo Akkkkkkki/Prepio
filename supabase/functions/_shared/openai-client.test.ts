@@ -85,6 +85,16 @@ describe("parseJsonResponse", () => {
     });
 
     it.each([
+      ["0", 0],
+      ["false", false],
+      ['""', ""],
+    ])("preserves valid falsey JSON value %s", (response, expected) => {
+      // Only nullish parsed values should coalesce to the fallback. A future
+      // `parsed || fallback` change would silently rewrite valid JSON values.
+      expect(parseJsonResponse(response, "fallback")).toBe(expected);
+    });
+
+    it.each([
       ['truncated mid-object (token limit)', '{"stages":[{"title":"Phone screen"'],
       ['prose wrapper around the JSON', 'Here is your plan: {"stages":[]}'],
       ['markdown fence with no JSON body', '```'],
