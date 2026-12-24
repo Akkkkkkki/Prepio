@@ -4,6 +4,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 // at module load. Stub just enough for Node-side Vitest.
 type OpenAiClient = typeof import("./openai-client.ts");
 
+let callOpenAI: OpenAiClient["callOpenAI"];
 let parseJsonResponse: OpenAiClient["parseJsonResponse"];
 
 beforeAll(async () => {
@@ -11,11 +12,103 @@ beforeAll(async () => {
     { env: { get: () => undefined } };
 
   const mod = await import("./openai-client.ts");
+  callOpenAI = mod.callOpenAI;
   parseJsonResponse = mod.parseJsonResponse;
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("callOpenAI", () => {
+  it("sends chat completions in JSON mode by default and returns the raw response", async () => {
+    const rawResponse = {
+      id: "chatcmpl-test",
+      choices: [{ message: { content: '{"status":"ok"}' } }],
+    };
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: vi.fn().mockResolvedValue(rawResponse),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await callOpenAI("test-api-key", {
+      model: "gpt-test",
+      systemPrompt: "Return JSON.",
+      prompt: "Summarize interview stages.",
+      maxTokens: 123,
+    });
+
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledWith("https://api.openai.com/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer test-api-key",
+        "Content-Type": "application/json",
+      },
+      body: expect.any(String),
+    });
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      model: "gpt-test",
+      messages: [
+        { role: "system", content: "Return JSON." },
+        { role: "user", content: "Summarize interview stages." },
+      ],
+      max_tokens: 123,
+      response_format: { type: "json_object" },
+    });
+    expect(result).toEqual({
+      content: '{"status":"ok"}',
+      raw: rawResponse,
+    });
+  });
+
+  it("lets callers opt out of JSON mode for prompts that need free-form text", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: vi.fn().mockResolvedValue({
+        choices: [{ message: { content: "Free-form summary" } }],
+      }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await callOpenAI("test-api-key", {
+      model: "gpt-test",
+      systemPrompt: "Return prose.",
+      prompt: "Summarize this source.",
+      maxTokens: 50,
+      useJsonMode: false,
+    });
+
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      model: "gpt-test",
+      messages: [
+        { role: "system", content: "Return prose." },
+        { role: "user", content: "Summarize this source." },
+      ],
+      max_tokens: 50,
+    });
+  });
+
+  it("fails before reading the response body when OpenAI returns an error status", async () => {
+    const json = vi.fn();
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 429,
+      statusText: "Too Many Requests",
+      json,
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(callOpenAI("test-api-key", {
+      model: "gpt-test",
+      systemPrompt: "Return JSON.",
+      prompt: "Summarize interview stages.",
+      maxTokens: 123,
+    })).rejects.toThrow("OpenAI API failed: 429 Too Many Requests");
+    expect(json).not.toHaveBeenCalled();
+  });
 });
 
 describe("parseJsonResponse", () => {
